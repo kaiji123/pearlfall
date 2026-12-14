@@ -8,7 +8,28 @@ const BLUE = Color("8ec7dc")
 const INK = Color("06162c")
 const COLORS = [BLUE, GOLD, ROSE, SEA]
 const BINS = [2.0,1.0,1.5,1.0,1.0,1.5,1.0,2.0]
-const GOALS = [550,1200,2300,3600,5100]
+const GOALS = [450,1050,1800,2700,3900,5400,7300,9800]
+const NAMES = ["Sunlit Shelf","Amber Cove","The Narrows","Lantern Garden","Moon Drift","Riptide","Crown Trench","Heart of the Sea"]
+const RULES = [
+	"Aim and click to drop. Hit pegs to grow their value.",
+	"The golden bay triples your haul and moves after each dive.",
+	"The current changes direction each dive. Watch the arrows.",
+	"Strike two different glowing rings to relight the garden.",
+	"Every other row drifts sideways. Time your drop.",
+	"Moving rows meet a reversing current. Watch the arrows.",
+	"Light three rings and chase the moving golden bay.",
+	"Light four rings amid drifting rows and currents. Find the golden bay!"]
+const TINTS = ["144962","865032","175781","543a78","20566d","363873","713253","12635b"]
+const NEED = [0,0,0,2,0,0,3,4]
+const RINGS = [1,6,10,16,20,25,31,36,40,46,50,55,61,66]
+var checkpoint = {}
+var lit = []
+var retries = 0
+var paused_mode = ""
+var drift = 0.0
+var failed_save = false
+var path = "user://voyage_v1"
+
 const GIFTS = [
 	["Rich soil","Growth adds 3 more"],
 	["Moon jelly","Start with +0.5×"],
@@ -17,7 +38,9 @@ const GIFTS = [
 	["Deep pockets","One extra pearl"],
 	["Soft landing","All bays gain +0.5×"],
 	["Reef heart","Every hit adds 4"],
-	["Starfish","Stars add +0.5× more"]]
+	["Starfish","Stars add +0.5× more"],
+	["Tide pool","Tide pegs pay 30 more"],
+	["Sea glass","Plain pegs pay 10 more"]]
 var face = SystemFont.new()
 var title = SystemFont.new()
 var pegs = []
@@ -58,9 +81,14 @@ func _ready():
 	reset()
 	if testing:
 		test_runs()
+	else:
+		load_game()
+		if mode == "aim":
+			mode = "map"
 
 func reset():
 	stage = 0
+	retries = 0
 	total = 0
 	score = 0
 	left = 4
@@ -75,8 +103,85 @@ func reset():
 			types.append(0)
 		types.shuffle()
 		for i in types.size():
-			pegs.append({"p":Vector2(377.5+i*75+37.5*(row%2),185+row*58),"kind":types[i],"level":0,"hit":false,"pulse":0.0})
+			pegs.append({"id":pegs.size(),"p":Vector2(377.5+i*75+37.5*(row%2),185+row*58),"kind":types[i],"level":0,"hit":false,"pulse":0.0})
+	begin_level()
+
+func begin_level():
+	score = 0
+	left = capacity()
+	lit.clear()
+	last = 0
+	drift = 0
+	effects.clear()
 	prepare()
+	checkpoint = snapshot()
+	mode = "map"
+
+func capacity():
+	return 4 + int(4 in gifts) + retries
+
+const FIELDS = ["stage","total","score","left","last","gifts","pegs","lit","retries","choices","mode","drift","base","mult","pushes","aim"]
+
+func snapshot():
+	var data = {}
+	for field in FIELDS:
+		data[field] = get(field)
+	return data.duplicate(true)
+
+func restore(data):
+	var copy = data.duplicate(true)
+	for field in FIELDS:
+		set(field,copy[field])
+	effects.clear()
+	trail.clear()
+	bay = -1
+
+func save_game():
+	if testing and path.begins_with("user:"):
+		return
+	var file = FileAccess.open(path,FileAccess.WRITE)
+	failed_save = file == null
+	if file:
+		file.store_var([checkpoint,snapshot(),best,muted])
+		file.close()
+
+func load_game():
+	if not FileAccess.file_exists(path):
+		return
+	var file = FileAccess.open(path,FileAccess.READ)
+	if file:
+		var data = file.get_var()
+		if data is Array and data.size() == 4 and data[0] is Dictionary and data[1] is Dictionary and data[0].has_all(FIELDS) and data[1].has_all(FIELDS):
+			checkpoint = data[0]
+			restore(data[1])
+			best = maxi(best,data[2])
+			muted = data[3]
+
+func retry():
+	restore(checkpoint)
+	retries = mini(retries+1,2)
+	begin_level()
+	save_game()
+
+func dive_number():
+	return capacity()-left-int(mode in ["fall","bank"])
+
+func golden():
+	return (stage+3*dive_number())%8 if stage in [1,6,7] else -1
+
+func current():
+	if stage not in [2,5,7]:
+		return 0
+	return 1 if dive_number()%2 == 0 else -1
+
+func shift_rows(dt):
+	if stage not in [4,5,7]:
+		return
+	drift += dt
+	for row in [1,3,5,7]:
+		var offset = 31*sin(drift*1.8+row)
+		for col in 7:
+			pegs[ceili(row*7.5)+col].p.x = 415+75*col+offset
 
 func prepare():
 	mode = "aim"
@@ -115,12 +220,20 @@ func hit(peg):
 	var points = 5 + peg.level*(8 if 0 in gifts else 5) + (4 if 6 in gifts else 0)
 	peg.level = mini(4,peg.level+1)
 	var extra = ""
+	if NEED[stage] and peg.id in RINGS and peg.id not in lit:
+		lit.append(peg.id)
+		pop(peg.p+Vector2(0,42),"Lit!",GOLD)
 	match peg.kind:
+		0:
+			if 9 in gifts:
+				points += 10
 		1: points += 45 if 2 in gifts else 20
 		2:
 			mult += 1.0 if 7 in gifts else 0.5
 			extra = "  +1×" if 7 in gifts else "  +0.5×"
 		3:
+			if 8 in gifts:
+				points += 30
 			pushes += 1
 			extra = "  +1 tide"
 	base += points
@@ -131,7 +244,10 @@ func hit(peg):
 var trail_notes = 0
 
 func step(dt):
+	shift_rows(dt)
 	elapsed += dt
+	if pos.y > 300 and pos.y < 475:
+		vel.x += current()*320*dt
 	vel.y = minf(440,vel.y+760*dt)
 	pos += vel*dt
 	if pos.x < 351 or pos.x > 929:
@@ -161,10 +277,10 @@ func step(dt):
 		pop(Vector2(377.5+75*bay,678),"+"+str(last),GOLD)
 
 func landing(i):
-	return BINS[i]+(0.5 if 5 in gifts else 0)
+	return (3.0 if i == golden() else BINS[i])+(0.5 if 5 in gifts else 0)
 
 func settle():
-	if score >= GOALS[stage]:
+	if score >= GOALS[stage] and lit.size() >= NEED[stage]:
 		if stage == GOALS.size()-1:
 			mode = "won"
 		else:
@@ -179,19 +295,16 @@ func settle():
 		mode = "lost"
 	else:
 		prepare()
-	if total > best and not testing:
-		best = total
-		var file = FileAccess.open("user://record",FileAccess.WRITE)
-		if file:
-			file.store_32(best)
+	best = maxi(best,total)
+	save_game()
 
 func pick(i):
 	gifts.append(choices[i])
 	stage += 1
-	score = 0
-	left = 5 if 4 in gifts else 4
+	retries = 0
 	tone(660)
-	prepare()
+	begin_level()
+	save_game()
 
 func _input(e):
 	if e is InputEventMouseMotion and mode == "aim" and abs(e.position.x-640)<300:
@@ -200,14 +313,35 @@ func _input(e):
 	var click = e is InputEventMouseButton and e.button_index == 1 and e.pressed
 	if key == KEY_M:
 		muted = not muted
+	if key == KEY_ESCAPE and mode in ["aim","fall","bank","map","pause"]:
+		if mode == "pause":
+			mode = paused_mode
+		else:
+			paused_mode = mode
+			mode = "pause"
+		return
+	var action = key in [KEY_ENTER,KEY_SPACE] or (click and Rect2(485,555,310,62).has_point(e.position))
+	if mode == "pause":
+		if action:
+			mode = paused_mode
+		return
+	if mode == "map":
+		if action:
+			prepare()
+			save_game()
+		return
 	if mode == "draft":
 		for i in 3:
 			if key == KEY_1+i or (click and card(i).has_point(e.position)):
 				pick(i)
 				return
 	elif mode in ["lost","won"]:
-		if key == KEY_R or (click and Rect2(500,464,280,60).has_point(e.position)):
-			reset()
+		if key == KEY_R or action:
+			if mode == "lost":
+				retry()
+			else:
+				reset()
+				save_game()
 	elif mode == "aim":
 		if click and abs(e.position.x-640)<300:
 			aim = clampf(e.position.x,354,926)
@@ -223,6 +357,7 @@ func _input(e):
 func _process(dt):
 	time += dt
 	if mode == "aim":
+		shift_rows(dt)
 		aim = clampf(aim+Input.get_axis("ui_left","ui_right")*310*dt,354,926)
 	elif mode == "fall":
 		trail.push_front(pos)
@@ -287,7 +422,7 @@ func star(p,r,c,n=4):
 
 func ocean():
 	for i in 100:
-		draw_rect(Rect2(0,i*8,1280,8),Color("144962").lerp(Color("040e22"),pow(i/100.0,0.65)))
+		draw_rect(Rect2(0,i*8,1280,8),Color(TINTS[stage]).lerp(Color("040e22"),pow(i/100.0,0.65)))
 	for i in 10:
 		var x = i*151
 		draw_colored_polygon(PackedVector2Array([Vector2(x,0),Vector2(x+50,0),Vector2(x-210,740)]),Color(SEA,0.025))
@@ -314,14 +449,26 @@ func pearl(p):
 func board():
 	box(Rect2(334,40,612,720),Color("071d34"),Color("39778a"),30)
 	box(Rect2(341,47,598,706),Color("09273e"),Color("104056"),24)
+	if current():
+		draw_rect(Rect2(342,300,596,175),Color(SEA,0.06))
+		for j in 8:
+			label(378+j*74+8*sin(time*3),397,"»" if current()>0 else "«",32,Color(SEA,0.6))
 	for i in 8:
 		var x = 377.5+75*i
-		var c = [BLUE,SEA,GOLD][int(BINS[i]*2)-2]
+		var c = GOLD if i == golden() else [BLUE,SEA,GOLD][int(BINS[i]*2)-2]
+		if i == golden():
+			star(Vector2(x,690),9,GOLD)
+			glow(Vector2(x,725),42,GOLD)
 		box(Rect2(x-34,701,68,48),c if bay==i else Color(c,0.12),Color(c,0.38),10)
 		label(x,733,"%.1f×"%landing(i),20,INK if bay==i else c)
 	for peg in pegs:
 		var p = peg.p
 		var c = COLORS[peg.kind]
+		if NEED[stage] and peg.id in RINGS:
+			if peg.id in lit:
+				star(p+Vector2(16,-14),7,SEA)
+			else:
+				draw_circle(p,20+sin(time*4),GOLD,false,2.5,true)
 		if peg.hit:
 			draw_circle(p,7,Color(c,0.4),false,2,true)
 		else:
@@ -358,7 +505,7 @@ func _draw():
 	board()
 	star(Vector2(167,60),19,GOLD)
 	label(167,123,"Pearlfall",54,WHITE,true)
-	label(167,166,"R E E F    %d   /   5"%(stage+1),17,SEA)
+	label(167,166,"%d / 8    %s"%[stage+1,NAMES[stage]],19,SEA)
 	box(Rect2(36,202,262,249),Color(INK,0.78),Color(BLUE,0.24),22)
 	label(167,242,"REEF SCORE",16,BLUE)
 	label(167,300,str(score),51,GOLD,true)
@@ -367,14 +514,14 @@ func _draw():
 	if score:
 		box(Rect2(62,350,210*minf(1,float(score)/GOALS[stage]),10),SEA)
 	label(167,398,"PEARLS LEFT",15,BLUE)
-	for i in (5 if 4 in gifts else 4):
-		var p = Vector2(167+(i-(2 if 4 in gifts else 1.5))*36,424)
+	for i in capacity():
+		var p = Vector2(167+(i-(capacity()-1)*0.5)*31,424)
 		draw_circle(p,9,WHITE if i<left else Color(BLUE,0.23))
-	label(167,506,"R E L I C S",16,SEA)
+	label(167,489,"R E L I C S",16,SEA)
 	if gifts.is_empty():
 		label(167,548,"Clear a reef to pick one",18,BLUE)
 	for i in gifts.size():
-		label(167,547+i*32,GIFTS[gifts[i]][0],21,WHITE,true)
+		label(167,520+i*28,GIFTS[gifts[i]][0],21,WHITE,true)
 	label(167,740,"Run  %d     •     Best  %d"%[total,best],17,WHITE)
 	label(1113,87,"THIS DIVE",17,SEA)
 	label(1113,145,"%d × %.1f"%[base,mult],41,WHITE,true)
@@ -394,9 +541,16 @@ func _draw():
 	label(1113,620,"+%d per dot on future dives."%(8 if 0 in gifts else 5),17,SEA)
 	label(1113,662,"Land in a bay to multiply",16,BLUE)
 	label(1113,684,"your dive score.",16,BLUE)
+	if NEED[stage]:
+		label(640,787,"Rings lit   %d / %d"%[lit.size(),NEED[stage]],20,GOLD)
+	else:
+		label(640,787,RULES[stage],16,WHITE)
+	label(1113,770,"Esc   /   Pause",15,BLUE)
 	label(1113,740,"M   /   Sound "+("off" if muted else "on"),16)
-	if mode in ["draft","won","lost"]:
+	if mode in ["draft","won","lost","map","pause"]:
 		overlay()
+	if failed_save:
+		label(640,30,"Save unavailable • progress is temporary",16,ROSE)
 
 func card(i):
 	return Rect2(207+i*294,363,278,154)
@@ -416,19 +570,60 @@ func overlay():
 			label(x,488,GIFTS[choices[i]][1],17,BLUE)
 		label(640,584,"Next target   %d   •   Peg growth carries over"%GOALS[stage+1],20)
 	else:
-		label(640,289,"All five reefs restored" if mode=="won" else "Out of pearls",52,WHITE,true)
-		label(640,355,"Reef %d    •    %d / %d points"%[stage+1,score,GOALS[stage]],22,SEA)
-		label(640,405,"Run total   %d"%total,26,GOLD)
-		box(Rect2(500,464,280,60),SEA)
-		label(640,502,"R    Dive again",22,INK)
+		var button = "Dive in"
+		if mode == "map":
+			label(640,110,"Pearlfall",66,WHITE,true)
+			label(640,245,"R E S T O R E   T H E   E I G H T   R E E F S",17,SEA)
+			for i in 8:
+				var p = Vector2(325+i*90,310+16*sin(i*1.6))
+				if i:
+					draw_line(p,Vector2(p.x-90,310+16*sin((i-1)*1.6)),Color(BLUE,0.45),2)
+				var c = GOLD if i==stage else (SEA if i<stage else BLUE)
+				draw_circle(p,22,INK)
+				draw_circle(p,22,c,false,2,true)
+				if i<stage:
+					star(p,13,SEA)
+				else:
+					label(p.x,p.y+7,str(i+1),19,c)
+				if i==stage:
+					glow(p,45,GOLD)
+			label(640,411,NAMES[stage],44,WHITE,true)
+			label(640,457,RULES[stage],21,SEA)
+			label(640,507,"%d / %d points     •     %d pearls left"%[score,GOALS[stage],left],22,GOLD)
+			if score or left < capacity():
+				button = "Continue"
+			label(640,673,"A / D to steer     •     Esc to pause     •     Autosaves after each dive",17,BLUE)
+		elif mode == "pause":
+			label(640,280,"Paused",50,WHITE,true)
+			label(640,345,RULES[stage],20,SEA)
+			label(640,405,"Click to drop. Push left or right with A / D. The landing bay multiplies your haul.",18)
+			label(640,466,"Close the game to leave. Your last completed dive is saved.",17,BLUE)
+			button = "Resume"
+		else:
+			if mode == "won":
+				for i in 48:
+					star(Vector2((i*157)%1280,fmod(i*53+time*46,800)),4+i%7,Color(GOLD,0.36))
+				label(640,277,"All eight reefs restored",50,WHITE,true)
+				label(640,341,"The heart beats again. Light returns to the shallows.",22,SEA)
+				button = "New voyage"
+			else:
+				label(640,277,"Out of pearls",50,WHITE,true)
+				label(640,341,"Retry with %d pearls. Your relics and starting board are safe."%mini(capacity()+1,6+int(4 in gifts)),20,SEA)
+				button = "Retry reef"
+			var rings = "    •    %d / %d rings"%[lit.size(),NEED[stage]] if NEED[stage] else ""
+			label(640,414,"%s    •    %d / %d points"%[NAMES[stage],score,GOALS[stage]]+rings,21)
+			label(640,480,"Voyage   %d      •      Best   %d"%[total,best],24,GOLD)
+		box(Rect2(485,555,310,62),SEA)
+		label(640,594,button+"    [Enter]",21,INK)
 
 func test_runs():
-	var clears = [0,0,0,0,0]
-	for run in 100:
+	var clears = [0,0,0,0,0,0,0,0]
+	for run in (0 if "--quick" in OS.get_cmdline_user_args() else 50):
 		reset()
 		while mode not in ["won","lost"]:
 			if mode == "draft":
 				pick(0)
+			prepare()
 			aim = randf_range(375,905)
 			drop()
 			while mode == "fall":
@@ -437,4 +632,56 @@ func test_runs():
 			if mode in ["draft","won"]:
 				clears[stage] += 1
 	print("Random run clears: ",clears)
-	get_tree().quit()
+	test_campaign()
+
+func press(code):
+	var event = InputEventKey.new()
+	event.keycode = code
+	event.pressed = true
+	_input(event)
+
+func test_campaign():
+	reset()
+	path = OS.get_environment("TEMP").path_join("pearlfall-%d.tmp"%OS.get_process_id())
+	press(KEY_ENTER)
+	press(KEY_SPACE)
+	press(KEY_A)
+	press(KEY_ESCAPE)
+	if mode != "pause" or pushes != 1:
+		get_tree().quit(1)
+		return
+	press(KEY_ESCAPE)
+	while mode == "fall":
+		step(1.0/240)
+	settle()
+	var expected = snapshot()
+	reset()
+	load_game()
+	var valid = not failed_save and expected == snapshot()
+	retry()
+	valid = valid and left == 5 and total == 0 and pegs == checkpoint.pegs
+	for turn in 300:
+		match mode:
+			"map": press(KEY_ENTER)
+			"aim":
+				aim = randf_range(375,905)
+				press(KEY_SPACE)
+				while mode == "fall":
+					step(1.0/240)
+				settle()
+			"lost": press(KEY_R)
+			"draft": press(KEY_1)
+			"won": break
+		if turn%5 == 0:
+			expected = snapshot()
+			reset()
+			load_game()
+			for field in FIELDS:
+				if expected[field] != get(field):
+					print("Mismatch: ",field)
+			valid = valid and expected == snapshot()
+	valid = valid and mode == "won" and gifts.size() == 7 and lit.size() >= 4
+	print("Campaign, retry and save checks: ",valid," / ",mode)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	get_tree().quit(0 if valid else 1)
